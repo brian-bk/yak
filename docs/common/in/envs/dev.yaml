@@ -1,0 +1,20 @@
+commonEnv:
+  - name: COMMON_ENV
+    value: "common_value"
+  - name: ENV
+    value: "dev"
+apps:
+  main:
+    enabled: true
+    database: dev_db
+    debug: true
+    hpa:
+      enabled: true
+      replicas: 3
+  worker:
+    enabled: true
+    database: dev_worker_db
+    debug: true
+    hpa:
+      enabled: false
+      replicas: 4

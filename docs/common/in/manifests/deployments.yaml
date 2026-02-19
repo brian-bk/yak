@@ -1,0 +1,60 @@
+# yaml-language-server: $schema=
+# Deployment A
+$!for: $.env.apps
+$!if: $.loop.value.enabled
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: $.loop.key
+  # TODO support pipe
+  # name:
+  #   $pipe:
+  #     - $constraint.string: { maxLength: 63 }
+  labels:
+    $merge.dict:
+      - app: app-a
+spec:
+  replicas:
+    $.loop.value.hpa.replicas
+    # $!if: $.loop.value.hpa.enabled
+    # $merge.dict:
+    #   - $.loop.value.hpa.replicas
+    # TODO support pipe
+    # $pipe:
+    #   - $coalesce: [$loop.app.replicas, $ctx.defaultReplicas]
+  selector:
+    matchLabels:
+      app: app-a
+  template:
+    metadata:
+      labels:
+        app: app-a
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.25
+          env:
+            $merge.list:
+              - name: ENV
+                value: "unknown"
+              - $.env.commonEnv
+              - name: SPECIAL_A
+                value: "A123"
+              - $!if: false
+                name: DB
+                value: asdf
+          resources:
+            $merge.dict:
+              - requests:
+                  cpu: "25m"
+                  memory: "128Mi"
+                limits:
+                  memory: "8Gi"
+              # - $.loop.app.resources
+          volumeMounts:
+            - name: config
+              mountPath: /etc/config
+      volumes:
+        - name: config
+          configMap:
+            name: shared-config

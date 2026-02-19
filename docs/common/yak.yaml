@@ -1,0 +1,4 @@
+sources:
+  - in/manifests/
+
+envs: in/envs/
