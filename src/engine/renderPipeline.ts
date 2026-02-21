@@ -222,7 +222,8 @@ class ContextOperator {
   }
 }
 abstract class YakNode {
-  private static registry: Array<typeof YakNode> = [];
+  private static registryBasic: Array<typeof YakNode> = [];
+  private static registryDirectives: Record<string, typeof YakNode> = {};
 
   public source: YAMLValue;
   public sourceRelativePath: string;
@@ -251,16 +252,14 @@ abstract class YakNode {
     this.structureParentChain = structureParentChain;
   }
 
-  // // Fake render is used to build thelocalContext: LocalContext dependency graph without actually rendering anything,
-  // // it can determine the envContext required to render the node, and can also populate the dependsOn array.
-  // abstract fakeRender(
-  //   fakeEnvContext: FakeEnvContext,
-  //   nodesReadyToRender: YakNode[],
-  // ): void;
-
   abstract render(envContext: EnvContext, nodesReadyToRender: YakNode[]): void;
   static register(nodeType: typeof YakNode): void {
-    YakNode.registry.push(nodeType);
+    const directiveName = (nodeType as any).directiveName;
+    if (directiveName) {
+      YakNode.registryDirectives[directiveName] = nodeType;
+    } else {
+      YakNode.registryBasic.push(nodeType);
+    }
   }
 
   static from(
@@ -272,10 +271,33 @@ abstract class YakNode {
     nodesReadyToRender: YakNode[],
     fakeEnvContext?: FakeEnvContext,
   ): YakNode {
-    // console.log(
-    //   `Creating YakNode from source: ${source} at ${sourceRelativePath}:${sourceDocumentIndex}`,
-    // );
-    for (const NodeType of YakNode.registry) {
+    if (source instanceof YAML.YAMLMap) {
+      const directive = source.items.find(
+        (item) =>
+          item.key instanceof YAML.Scalar &&
+          typeof item.key.value === "string" &&
+          item.key.value.startsWith("$!"),
+      );
+      if (directive) {
+        const directiveName = (directive.key as YAML.Scalar).value as string;
+        const NodeType = YakNode.registryDirectives[directiveName];
+        if (NodeType) {
+          return (NodeType as any).from(
+            source,
+            sourceRelativePath,
+            sourceDocumentIndex,
+            localContext,
+            structureParentChain,
+            nodesReadyToRender,
+            fakeEnvContext,
+          );
+        }
+        throw new Error(
+          `Unsupported directive ${directiveName} in source ${source}`,
+        );
+      }
+    }
+    for (const NodeType of YakNode.registryBasic) {
       if ((NodeType as any).is(source)) {
         return (NodeType as any).from(
           source,
@@ -293,6 +315,7 @@ abstract class YakNode {
 }
 
 export class YakForDirectiveNode extends YakNode {
+  public static directiveName = "$!for";
   public args?: YakNode;
   // /* Peer is only used to build context structure,
   //    it's not actually used in rendering. */
@@ -425,6 +448,7 @@ export class YakForDirectiveNode extends YakNode {
 }
 
 export class YakIfDirectiveNode extends YakNode {
+  public static directiveName = "$!if";
   public args?: YakNode;
   /* Peer is only used to build context structure,
      it's not actually used in rendering. */
@@ -544,6 +568,7 @@ export class YakIfDirectiveNode extends YakNode {
 }
 
 export class YakSetDirectiveNode extends YakNode {
+  public static directiveName = "$!set";
   public args?: Record<string, YakNode>;
   public resulting?: YakNode;
 
