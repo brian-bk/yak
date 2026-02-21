@@ -2,10 +2,13 @@
 # Deployment A
 $!for: $.env.apps
 $!if: $.loop.value.enabled
+$!set:
+  $.app: $.loop.value
+  $.appName: $.loop.key
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: $.loop.key
+  name: $.appName
   # TODO support pipe
   # name:
   #   $pipe:

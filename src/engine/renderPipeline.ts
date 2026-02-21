@@ -2,6 +2,7 @@ import { readdir, readFile } from "fs/promises";
 import path from "path";
 import * as YAML from "yaml";
 import { JSONPath } from "jsonpath-plus";
+import { env } from "process";
 
 export const YAML_OPTS = {
   prettyErrors: true,
@@ -164,10 +165,10 @@ class ContextOperator {
         `Context variable ${path} is null in EnvContext, this shouldn't happen.`,
       );
     }
-    const commentBefore = `<Context path="${path}">`;
-    contents.commentBefore = contents.commentBefore
-      ? contents.commentBefore + "\n" + commentBefore
-      : commentBefore;
+    // const commentBefore = `<Context path="${path}">`;
+    // contents.commentBefore = contents.commentBefore
+    //   ? contents.commentBefore + "\n" + commentBefore
+    //   : commentBefore;
     return contents as YAMLValue;
   }
 
@@ -190,7 +191,7 @@ class ContextOperator {
   }
 
   static set(c: LocalContext, path: string, value: any): void {
-    if (!/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(path)) {
+    if (!/^\$\.[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(path)) {
       throw new Error(`Invalid variable path: ${path}`);
     }
     if (this.DISALLOWED_VALUES.has(path)) {
@@ -211,11 +212,12 @@ class ContextOperator {
         `Value for path ${path} is not JSON serializable: ${value}`,
       );
     }
+    debugger;
     JSONPath({
-      path,
+      path: "$",
       json: c.data,
       wrap: false,
-      callback: (payload) => (payload.value = newValue),
+      callback: (payload) => (payload[path.slice(2)] = newValue),
     });
   }
 }
@@ -536,6 +538,114 @@ export class YakIfDirectiveNode extends YakNode {
     } else {
       yakNode.dependsOn.push(yakNode.args);
       yakNode.args.dependents.push(yakNode);
+    }
+    return yakNode;
+  }
+}
+
+export class YakSetDirectiveNode extends YakNode {
+  public args?: Record<string, YakNode>;
+  public resulting?: YakNode;
+
+  render(envContext: EnvContext, nodesReadyToRender: YakNode[]): void {
+    const renderedYAMLArgs: Record<string, YAMLNullableValue> = {};
+    for (const argName in this.args) {
+      if (!this.args[argName].isRendered) {
+        throw new Error(`YakSetDirectiveNode arg ${argName} not rendered yet`);
+      }
+      if (this.args[argName].rendered === undefined) {
+        throw new Error(
+          `YakSetDirectiveNode arg ${argName} rendered to undefined, this shouldn't happen`,
+        );
+      }
+      renderedYAMLArgs[argName] = this.args[argName].rendered;
+    }
+    const clonedSource = this.source.clone() as YAML.YAMLMap;
+    clonedSource.delete("$!set");
+    const newLocalContext = this.localContext.clone();
+    for (const argName in renderedYAMLArgs) {
+      ContextOperator.set(newLocalContext, argName, renderedYAMLArgs[argName]);
+    }
+    const subNodesReadyToRender = [] as YakNode[];
+    this.resulting = YakNode.from(
+      clonedSource,
+      this.sourceRelativePath,
+      this.sourceDocumentIndex,
+      newLocalContext,
+      [...this.structureParentChain, this],
+      subNodesReadyToRender,
+      undefined,
+    );
+    while (subNodesReadyToRender.length > 0) {
+      subNodesReadyToRender.shift()!.render(envContext, subNodesReadyToRender);
+    }
+    if (!this.resulting.isRendered) {
+      throw new Error(
+        `Node ${this.resulting} not rendered after rendering set directive`,
+      );
+    }
+    this.rendered = this.resulting.rendered;
+    this.isRendered = true;
+    for (const dependent of this.dependents) {
+      if (dependent.dependsOn.every((node) => node.isRendered)) {
+        nodesReadyToRender.push(dependent);
+      }
+    }
+  }
+
+  static is(source: YAMLValue): boolean {
+    if (!(source instanceof YAML.YAMLMap)) {
+      return false;
+    }
+    return source.get("$!set") !== undefined;
+  }
+
+  static from(
+    source: YAML.YAMLMap,
+    sourceRelativePath: string,
+    sourceDocumentIndex: number,
+    localContext: LocalContext,
+    structureParentChain: YakNode[],
+    nodesReadyToRender: YakNode[],
+    fakeEnvContext?: FakeEnvContext,
+  ) {
+    const yakNode = new YakSetDirectiveNode(
+      source,
+      sourceRelativePath,
+      sourceDocumentIndex,
+      localContext,
+      structureParentChain,
+    );
+    const argsSource = getYAMLNodeFromYAMLMap(source, "$!set");
+    yakNode.args = {};
+    const clonedSource = yakNode.source.clone() as YAML.YAMLMap;
+    clonedSource.delete("$!set");
+    for (const item of (argsSource as YAML.YAMLMap).items) {
+      if (
+        !(item.key instanceof YAML.Scalar) ||
+        typeof item.key.value !== "string"
+      ) {
+        throw new Error(
+          `$!set arguments must have string scalar keys, got ${item.key}`,
+        );
+      }
+      if (!item.key.value.startsWith("$.")) {
+        throw new Error(
+          `$!set argument keys must start with "$.", got ${item.key.value}`,
+        );
+      }
+      const childSetNode = YakNode.from(
+        item.value as YAMLValue,
+        sourceRelativePath,
+        sourceDocumentIndex,
+        localContext,
+        [...structureParentChain, yakNode],
+        nodesReadyToRender,
+        fakeEnvContext,
+      );
+      yakNode.dependsOn.push(childSetNode);
+      childSetNode.dependents.push(yakNode);
+      yakNode.args[item.key.value] = childSetNode;
     }
     return yakNode;
   }
@@ -1095,6 +1205,7 @@ async function loadEnvsInput(
 // The order does matter here
 YakNode.register(YakForDirectiveNode);
 YakNode.register(YakIfDirectiveNode);
+YakNode.register(YakSetDirectiveNode);
 YakNode.register(YakTransformerNode);
 YakNode.register(YakStandardContextNode);
 YakNode.register(YakMapNode);
